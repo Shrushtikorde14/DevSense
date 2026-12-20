@@ -8,6 +8,7 @@ const reviewSchema = new mongoose.Schema(
       ref: "Project",
       required: true,
     },
+    analysisJobId: { type: String, select: false, index: true },
     analysisId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Analysis",

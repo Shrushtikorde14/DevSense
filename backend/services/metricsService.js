@@ -65,6 +65,7 @@ const computeRepositoryMetrics = ({
   parsedByPath,
   graph,
   manifests,
+  configs = [],
 }) => {
   const parserErrors = [];
   for (const file of files) {
@@ -74,6 +75,12 @@ const computeRepositoryMetrics = ({
   for (const manifest of manifests) {
     if (manifest.error) {
       parserErrors.push({ path: manifest.path, message: manifest.error });
+    }
+  }
+
+  for (const config of configs) {
+    if (config.error) {
+      parserErrors.push({ path: config.path, message: config.error });
     }
   }
 

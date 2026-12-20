@@ -152,3 +152,47 @@ test("Private upload storage generates unique safe names and removes failed uplo
     await fs.rm(temporaryDirectory, { recursive: true, force: true });
   }
 });
+
+test("Private storage can safely clean archives from an explicitly retained old directory", async () => {
+  const oldDirectory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "devsense-upload-old-")
+  );
+  const currentDirectory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "devsense-upload-current-")
+  );
+  const previousDirectory = process.env.UPLOAD_DIRECTORY;
+  const previousDirectories = process.env.UPLOAD_DIRECTORY_PREVIOUS;
+  const servicePath = require.resolve("../services/uploadStorageService");
+
+  try {
+    process.env.UPLOAD_DIRECTORY = oldDirectory;
+    delete process.env.UPLOAD_DIRECTORY_PREVIOUS;
+    delete require.cache[servicePath];
+    const oldStorage = require(servicePath);
+    const archive = await oldStorage.saveUploadedArchive(Buffer.from("old archive"));
+
+    process.env.UPLOAD_DIRECTORY = currentDirectory;
+    process.env.UPLOAD_DIRECTORY_PREVIOUS = oldDirectory;
+    delete require.cache[servicePath];
+    const currentStorage = require(servicePath);
+    await currentStorage.removeUploadedArchive(archive.filePath);
+    await assert.rejects(fs.access(archive.filePath));
+    await assert.rejects(
+      currentStorage.removeUploadedArchive(
+        path.join(path.dirname(oldDirectory), "outside", archive.storedFileName)
+      ),
+      /outside the private upload directory/
+    );
+  } finally {
+    delete require.cache[servicePath];
+    if (previousDirectory === undefined) delete process.env.UPLOAD_DIRECTORY;
+    else process.env.UPLOAD_DIRECTORY = previousDirectory;
+    if (previousDirectories === undefined) {
+      delete process.env.UPLOAD_DIRECTORY_PREVIOUS;
+    } else {
+      process.env.UPLOAD_DIRECTORY_PREVIOUS = previousDirectories;
+    }
+    await fs.rm(oldDirectory, { recursive: true, force: true });
+    await fs.rm(currentDirectory, { recursive: true, force: true });
+  }
+});

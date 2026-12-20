@@ -64,8 +64,48 @@ const findCircularComponents = (nodeIds, edges) => {
   return cycles;
 };
 
-const dependencyAnalysis = (files, parsedByPath) => {
+const findCircularPaths = (components, edges) => {
+  const adjacency = new Map();
+  for (const edge of edges) {
+    if (!adjacency.has(edge.source)) adjacency.set(edge.source, []);
+    adjacency.get(edge.source).push(edge.target);
+  }
+  for (const targets of adjacency.values()) targets.sort();
+
+  return components.map((component) => {
+    const members = new Set(component);
+    for (const source of component) {
+      for (const target of adjacency.get(source) || []) {
+        if (!members.has(target)) continue;
+        if (target === source) return [source, source];
+
+        const parents = new Map([[target, null]]);
+        const queue = [target];
+        for (let cursor = 0; cursor < queue.length && !parents.has(source); cursor += 1) {
+          for (const next of adjacency.get(queue[cursor]) || []) {
+            if (members.has(next) && !parents.has(next)) {
+              parents.set(next, queue[cursor]);
+              queue.push(next);
+            }
+          }
+        }
+        if (!parents.has(source)) continue;
+
+        const returnPath = [];
+        for (let node = source; node !== null; node = parents.get(node)) {
+          returnPath.push(node);
+        }
+        returnPath.reverse();
+        return [source, ...returnPath];
+      }
+    }
+    return [];
+  });
+};
+
+const dependencyAnalysis = (files, parsedByPath, configs = [], knownPaths) => {
   const knownFiles = new Set(files.map((file) => file.path));
+  const repositoryPaths = knownPaths || knownFiles;
   const edgeKeys = new Set();
   const edges = [];
   const unresolvedImports = [];
@@ -76,7 +116,13 @@ const dependencyAnalysis = (files, parsedByPath) => {
   for (const file of files) {
     const parsed = parsedByPath.get(file.path);
     for (const specifier of parsed.imports) {
-      const resolved = resolveLocalImport(file.path, specifier, knownFiles);
+      const resolved = resolveLocalImport(
+        file.path,
+        specifier,
+        knownFiles,
+        configs,
+        repositoryPaths
+      );
 
       if (resolved.kind === "local") {
         const key = `${file.path}\0${resolved.target}`;
@@ -94,6 +140,7 @@ const dependencyAnalysis = (files, parsedByPath) => {
         continue;
       }
 
+      if (resolved.kind !== "external") continue;
       const packageName = packageNameFromSpecifier(specifier);
       if (packageName && !builtins.has(packageName)) {
         externalDependencies.add(packageName);
@@ -103,6 +150,22 @@ const dependencyAnalysis = (files, parsedByPath) => {
 
   const nodeIds = files.map((file) => file.path);
   const circularDependencies = findCircularComponents(nodeIds, edges);
+  const circularComponentByNode = new Map();
+  circularDependencies.forEach((component, componentIndex) => {
+    component.forEach((nodeId) =>
+      circularComponentByNode.set(nodeId, componentIndex)
+    );
+  });
+  const circularEdges = edges.filter(
+    (edge) =>
+      circularComponentByNode.has(edge.source) &&
+      circularComponentByNode.get(edge.source) ===
+        circularComponentByNode.get(edge.target)
+  );
+  const circularDependencyPaths = findCircularPaths(
+    circularDependencies,
+    circularEdges
+  );
   const metricsByFile = files.map((file) => {
     const parsed = parsedByPath.get(file.path);
     return {
@@ -123,10 +186,16 @@ const dependencyAnalysis = (files, parsedByPath) => {
     nodes: files.map((file) => ({ id: file.path, fileName: file.path })),
     edges,
     circularDependencies,
+    circularDependencyPaths,
+    circularEdges,
     unresolvedImports,
     externalDependencies: [...externalDependencies].sort(),
     metricsByFile,
   };
 };
 
-module.exports = { dependencyAnalysis, findCircularComponents };
+module.exports = {
+  dependencyAnalysis,
+  findCircularComponents,
+  findCircularPaths,
+};

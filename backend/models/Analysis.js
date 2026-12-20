@@ -70,6 +70,7 @@ const scoreDimensionSchema = new mongoose.Schema(
   {
     score: { type: Number, required: true, min: 0, max: 100 },
     weight: { type: Number, required: true, min: 0, max: 100 },
+    drivers: { type: [String], default: [] },
   },
   { _id: false }
 );
@@ -100,6 +101,7 @@ const analysisSchema = new mongoose.Schema(
       ref: "Project",
       required: true,
     },
+    analysisJobId: { type: String, select: false, index: true },
     source: { type: sourceSchema, required: true },
     totalFiles: countField(),
     totalLines: countField(),

@@ -5,16 +5,18 @@ const { computeRepositoryMetrics } = require("./metricsService");
 const { assessRepository } = require("./riskService");
 
 const analyzeRepository = async ({ rootDirectory, archiveName, projectId }) => {
-  const { files, manifests } = await scanRepository(rootDirectory);
+  const { files, manifests, configs, knownPaths } =
+    await scanRepository(rootDirectory);
   const parsedByPath = new Map(
     files.map((file) => [file.path, parseSourceFile(file)])
   );
-  const graph = dependencyAnalysis(files, parsedByPath);
+  const graph = dependencyAnalysis(files, parsedByPath, configs, knownPaths);
   const metrics = computeRepositoryMetrics({
     files,
     parsedByPath,
     graph,
     manifests,
+    configs,
   });
   const assessment = assessRepository({ metrics, graph });
 
@@ -48,6 +50,8 @@ const analyzeRepository = async ({ rootDirectory, archiveName, projectId }) => {
       nodes: graph.nodes,
       edges: graph.edges,
       circularDependencies: graph.circularDependencies,
+      circularDependencyPaths: graph.circularDependencyPaths,
+      circularEdges: graph.circularEdges,
     },
     findings: assessment.findings,
   };

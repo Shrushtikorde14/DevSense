@@ -13,7 +13,16 @@ npm run dev
 Set `MONGO_URI` to a local MongoDB or Atlas connection string and replace
 `JWT_SECRET` with a long random secret in `.env`. Do not commit `.env`; keep
 credentials out of logs and source control. The API does not start if MongoDB
-cannot be reached or `MONGO_URI` is missing.
+cannot be reached or `MONGO_URI`/`JWT_SECRET` is missing. In production,
+`JWT_SECRET` must be at least 32 characters and non-placeholder, and
+`FRONTEND_ORIGINS` must list comma-separated trusted HTTP(S) origins (for
+example, `https://app.example.com`). Local development defaults CORS to
+`http://localhost:8443`, which is the frontend's configured Vite development
+port.
+
+Registration is limited to five attempts per IP per hour; login is limited to
+ten attempts per IP per 15 minutes. Configure a trusted proxy explicitly when
+deploying behind one; do not enable blanket proxy trust.
 
 ## Collections and relationships
 
@@ -24,7 +33,8 @@ cannot be reached or `MONGO_URI` is missing.
   excluded from normal queries and serialized responses.
 - `analyses`: immutable analysis snapshots linked to a project. Metrics and
   scores are computed from uploaded JavaScript/JSX; coverage remains `null`
-  until a real coverage source is available.
+  until a real coverage source is available. Internal upload job IDs are
+  excluded from normal queries and API responses.
 - `dependencies`: one graph per analysis, linked to both project and analysis.
   Node/edge totals are derived from the graph arrays.
 - `reviews`: individual findings linked to the project and analysis.
@@ -44,11 +54,12 @@ project document. Missing archive files are treated as already removed.
 
 The project remains as a private cleanup marker until every step succeeds. If
 database or filesystem cleanup fails, the API returns an error and records
-`cleanup_failed`; an authenticated retry resumes the idempotent cleanup. A
-stale in-progress claim can also be retried after five minutes. This ordered
-strategy avoids requiring MongoDB replica-set transactions, and keeps the
-project available for recovery because filesystem operations cannot join a
-MongoDB transaction.
+`cleanup_failed`; an authenticated retry re-runs the idempotent cleanup. A
+deletion lease is renewed while work is active and fenced by a unique attempt
+ID, so a stale request cannot finalize or mark a newer attempt as failed. A
+stale in-progress claim can be retried after five minutes. This ordered strategy
+avoids requiring MongoDB replica-set transactions; database and filesystem
+operations are not atomic.
 
 ## Repository analysis
 
@@ -65,13 +76,55 @@ archive. Compressed uploads are limited to 10 MB, archives to 5,000 entries
 and 100 MB expanded, source files to 2 MB each, and repositories to 1,500
 source files.
 
-The analysis is heuristic: import resolution, test-file detection, duplicate
-line indicators and scores do not replace runtime tests, coverage measurement,
-or a security audit. An analysis is saved as a new history record; the
-dependency graph and findings are linked to that record.
-Score components are weighted rule-based indicators derived from scanned
-files, imports, tests detected, and parser findings. They are not security
-ratings, and should be interpreted alongside the recorded metrics and findings.
+Interrupted processing jobs heartbeat while active. A job whose heartbeat is
+stale for five minutes is marked failed; only data tagged with that upload job
+ID and its private staged archive are cleaned. Cleanup remains pending and is
+retried if any step fails. A new upload is blocked until that cleanup finishes.
+
+The analysis is heuristic and never executes uploaded code. Simple valid-JSON
+`jsconfig.json` and `tsconfig.json` `compilerOptions.paths` aliases are used;
+TypeScript/TSX source files are not analyzed. Static string imports, literal
+`require()` and literal `import()` are resolved. CSS/JSON and recognized asset
+imports are not reported as missing JavaScript dependencies.
+
+Graph edges represent resolved local imports. Cyclic components are strongly
+connected components; the API includes one verified cycle path per component
+and all edges that participate in cycles. It does not enumerate every simple
+cycle.
+
+Scores are deterministic static-analysis estimates, not runtime test results,
+actual test coverage, security ratings, or certification. Scores are clamped
+and rounded to 0–100:
+
+- Complexity: 100 minus 8 per file over 300 lines and 8 per file over 20
+  function declarations/expressions.
+- Dependency health: 100 minus 20 per cyclic component, 6 per unresolved local
+  import, 4 per file with fan-out over 10, and 2 per detected unused declared
+  package.
+- Maintainability: 100 minus 12 per file over 300 lines and 8 per repeated
+  source-line indicator.
+- Test signals: 100 when a likely test file is detected, otherwise 40. This is
+  only a filename heuristic; tests are not run and coverage is not measured.
+- Code hygiene: 100 minus 15 per source/config parse issue and 2 per TODO,
+  FIXME or HACK marker.
+
+Engineering health is the weighted mean of those dimensions using weights
+25/25/20/20/10. Code quality is the unweighted mean of complexity,
+maintainability and code hygiene. Missing unused-dependency data is `null` and
+does not reduce a score. Parse errors are surfaced and mark complexity/import
+signals incomplete. Dimension-level score drivers are returned with the
+analysis. The weights and thresholds remain heuristics, not objective measures.
+
+Keep `UPLOAD_DIRECTORY` stable for stored archives. During a storage migration,
+temporarily set `UPLOAD_DIRECTORY_PREVIOUS` to the old directory (comma-separated
+if there is more than one) so cleanup can safely remove UUID archives there.
+Only direct UUID-named ZIP files under these configured directories are eligible
+for deletion.
+
+The React app stores its bearer token in `localStorage` to restore sessions.
+Any successful XSS in the frontend origin could read that token; avoid unsafe
+HTML rendering and keep dependencies updated. A cookie migration has not been
+made.
 
 ## Indexes
 

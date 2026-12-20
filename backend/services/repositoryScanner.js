@@ -30,6 +30,8 @@ const countPhysicalLines = (source) => {
 const scanRepository = async (rootDirectory) => {
   const files = [];
   const manifests = [];
+  const configs = [];
+  const knownPaths = new Set();
 
   const walk = async (directory) => {
     const entries = await fs.readdir(directory, { withFileTypes: true });
@@ -52,28 +54,37 @@ const scanRepository = async (rootDirectory) => {
         .relative(rootDirectory, absolutePath)
         .split(path.sep)
         .join("/");
+      knownPaths.add(relativePath);
 
-      if (entry.name === "package.json") {
+      if (
+        entry.name === "package.json" ||
+        entry.name === "jsconfig.json" ||
+        entry.name === "tsconfig.json"
+      ) {
         const stat = await fs.stat(absolutePath);
         if (stat.size > 512 * 1024) {
           throw new RepositoryScanError(
-            `Package manifest is too large: ${relativePath}`,
+            `Project configuration is too large: ${relativePath}`,
             413
           );
         }
         try {
-          manifests.push({
+          const record = {
             path: relativePath,
             directory: path.posix.dirname(relativePath),
             content: JSON.parse(await fs.readFile(absolutePath, "utf8")),
-          });
+          };
+          if (entry.name === "package.json") manifests.push(record);
+          else configs.push(record);
         } catch (error) {
           if (error instanceof SyntaxError) {
-            manifests.push({
+            const invalidRecord = {
               path: relativePath,
               directory: path.posix.dirname(relativePath),
-              error: "Invalid package.json",
-            });
+              error: `Invalid ${entry.name}`,
+            };
+            if (entry.name === "package.json") manifests.push(invalidRecord);
+            else configs.push(invalidRecord);
           } else {
             throw error;
           }
@@ -124,7 +135,11 @@ const scanRepository = async (rootDirectory) => {
     );
   }
 
-  return { files, manifests };
+  configs.sort(
+    (left, right) =>
+      right.path.split("/").length - left.path.split("/").length
+  );
+  return { files, manifests, configs, knownPaths };
 };
 
 module.exports = {

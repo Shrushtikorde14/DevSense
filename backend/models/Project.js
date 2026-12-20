@@ -64,6 +64,21 @@ const projectSchema = new mongoose.Schema(
       default: "pending",
       required: true,
     },
+    analysisJobId: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    analysisHeartbeatAt: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+    analysisCleanupPending: {
+      type: Boolean,
+      default: false,
+      select: false,
+    },
     deletionStatus: {
       type: String,
       enum: ["active", "deleting", "cleanup_failed"],
@@ -76,6 +91,11 @@ const projectSchema = new mongoose.Schema(
       default: null,
       select: false,
     },
+    deletionLeaseId: {
+      type: String,
+      default: null,
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -84,6 +104,10 @@ const projectSchema = new mongoose.Schema(
         delete value.uploadedFilePath;
         delete value.deletionStatus;
         delete value.deletionStartedAt;
+        delete value.deletionLeaseId;
+        delete value.analysisJobId;
+        delete value.analysisHeartbeatAt;
+        delete value.analysisCleanupPending;
         return value;
       },
     },
@@ -92,6 +116,10 @@ const projectSchema = new mongoose.Schema(
         delete value.uploadedFilePath;
         delete value.deletionStatus;
         delete value.deletionStartedAt;
+        delete value.deletionLeaseId;
+        delete value.analysisJobId;
+        delete value.analysisHeartbeatAt;
+        delete value.analysisCleanupPending;
         return value;
       },
     },

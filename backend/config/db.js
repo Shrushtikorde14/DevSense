@@ -15,14 +15,14 @@ const connectDB = async () => {
 
     console.log("MongoDB connected successfully");
     mongoose.connection.on("error", (error) => {
-      console.error("MongoDB connection error:", error.message);
+      console.error("MongoDB connection error:", error.name || "DatabaseError");
     });
     mongoose.connection.on("disconnected", () => {
       console.warn("MongoDB disconnected");
     });
   } catch (error) {
-    console.error("MongoDB connection failed:", error.message);
-    throw error;
+    console.error("MongoDB connection failed:", error.name || "DatabaseError");
+    throw new Error("MongoDB connection failed");
   }
 };
 

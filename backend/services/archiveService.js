@@ -9,6 +9,8 @@ const {
   MAX_ARCHIVE_ENTRIES,
   MAX_ARCHIVE_EXPANDED_BYTES,
   MAX_ARCHIVE_FILE_BYTES,
+  MAX_ARCHIVE_PATH_BYTES,
+  MAX_ARCHIVE_PATH_DEPTH,
   SOURCE_EXTENSIONS,
 } = require("./analysisConfig");
 
@@ -26,14 +28,25 @@ const safeEntryPath = (rootDirectory, fileName) => {
     !fileName ||
     fileName.includes("\0") ||
     fileName.includes("\\") ||
+    fileName.includes(":") ||
     fileName.startsWith("/") ||
+    Buffer.byteLength(fileName, "utf8") > MAX_ARCHIVE_PATH_BYTES ||
     /^[a-z]:/i.test(fileName)
   ) {
     throw new ArchiveError("ZIP contains an unsafe entry path");
   }
 
-  const segments = fileName.split("/").filter(Boolean);
-  if (!segments.length || segments.some((segment) => segment === "." || segment === "..")) {
+  const segments = fileName.split("/").filter((segment) => segment && segment !== ".");
+  if (
+    !segments.length ||
+    segments.length > MAX_ARCHIVE_PATH_DEPTH ||
+    segments.some(
+      (segment) =>
+        segment === ".." ||
+        /[. ]$/.test(segment) ||
+        /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment)
+    )
+  ) {
     throw new ArchiveError("ZIP contains an unsafe entry path");
   }
 
@@ -49,9 +62,15 @@ const safeEntryPath = (rootDirectory, fileName) => {
   };
 };
 
-const isAllowedFile = (fileName) =>
-  path.posix.basename(fileName).toLowerCase() === "package.json" ||
-  SOURCE_EXTENSIONS.has(path.posix.extname(fileName).toLowerCase());
+const isAllowedFile = (fileName) => {
+  const baseName = path.posix.basename(fileName).toLowerCase();
+  const extension = path.posix.extname(fileName).toLowerCase();
+  return (
+    ["package.json", "jsconfig.json", "tsconfig.json"].includes(baseName) ||
+    SOURCE_EXTENSIONS.has(extension) ||
+    [".css", ".json"].includes(extension)
+  );
+};
 
 const extractRepositoryArchive = async (archiveBuffer, destinationRoot) => {
   if (!Buffer.isBuffer(archiveBuffer) || !archiveBuffer.length) {
@@ -69,32 +88,35 @@ const extractRepositoryArchive = async (archiveBuffer, destinationRoot) => {
     throw new ArchiveError("The uploaded file is not a valid ZIP archive");
   }
 
-  if (zipFile.entryCount > MAX_ARCHIVE_ENTRIES) {
-    throw new ArchiveError("ZIP contains too many entries", 413);
-  }
-
-  await fs.mkdir(destinationRoot, { recursive: true });
-
-  const seenPaths = new Set();
-  let declaredExpandedBytes = 0;
-  let extractedFiles = 0;
-
   try {
-    for await (const entry of zipFile.eachEntry()) {
-      const { destination, relativePath } = safeEntryPath(
-        destinationRoot,
-        entry.fileName
-      );
-      const canonicalPath = relativePath.toLowerCase();
-      if (seenPaths.has(canonicalPath)) {
-        throw new ArchiveError("ZIP contains duplicate entry paths");
-      }
-      seenPaths.add(canonicalPath);
+    if (zipFile.entryCount > MAX_ARCHIVE_ENTRIES) {
+      throw new ArchiveError("ZIP contains too many entries", 413);
+    }
 
+    await fs.mkdir(destinationRoot, { recursive: true });
+
+    const seenPaths = new Set();
+    let declaredExpandedBytes = 0;
+    let extractedFiles = 0;
+
+    for await (const entry of zipFile.eachEntry()) {
       const unixMode = (entry.externalFileAttributes >>> 16) & 0xffff;
       const unixType = unixMode & 0xf000;
       const directory =
         entry.fileName.endsWith("/") || unixType === 0x4000;
+      if (directory && (entry.fileName === "." || entry.fileName === "./")) {
+        continue;
+      }
+
+      const { destination, relativePath } = safeEntryPath(
+        destinationRoot,
+        entry.fileName
+      );
+      const canonicalPath = relativePath.normalize("NFC").toLowerCase();
+      if (seenPaths.has(canonicalPath)) {
+        throw new ArchiveError("ZIP contains duplicate entry paths");
+      }
+      seenPaths.add(canonicalPath);
 
       if (unixType && unixType !== 0x4000 && unixType !== 0x8000) {
         throw new ArchiveError("ZIP contains a symbolic link or special file");
@@ -171,15 +193,17 @@ const extractRepositoryArchive = async (archiveBuffer, destinationRoot) => {
       }
       extractedFiles += 1;
     }
+
+    return { extractedFiles };
   } catch (error) {
     if (error instanceof ArchiveError) throw error;
     if (error.code === "EEXIST") {
       throw new ArchiveError("ZIP contains conflicting file paths");
     }
     throw new ArchiveError("ZIP could not be safely extracted");
+  } finally {
+    zipFile.close();
   }
-
-  return { extractedFiles };
 };
 
 module.exports = {

@@ -1,37 +1,50 @@
 
 require("dotenv").config();
 
-const express = require("express");
-const cors = require("cors");
-const helmet = require("helmet");
 const connectDB = require("./config/db");
-const authRoutes = require("./routes/authRoutes");
-const projectRoutes = require("./routes/projectRoutes");
-const analysisRoutes = require("./routes/analysisRoutes");
-const errorHandler = require("./middleware/errorHandler");
+const createApp = require("./app");
+const { validateSecurityConfig } = require("./config/securityConfig");
+const { recoverStaleAnalyses } = require("./services/analysisRecoveryService");
 
-const app = express();
-
-app.use(helmet());
-app.use(cors());
-app.use(express.json());
-app.use("/api/auth", authRoutes);
-app.use("/api/projects", projectRoutes);
-app.use("/api/analysis", analysisRoutes);
-
-app.get("/", (req, res) => {
-  res.json({
-    message: "Welcome to DevSense API",
-    status: "Running",
-  });
-});
-
-app.use(errorHandler);
+const securityConfig = validateSecurityConfig(process.env);
+const app = createApp(securityConfig.frontendOrigins);
 
 const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
   await connectDB();
+
+  try {
+    const result = await recoverStaleAnalyses();
+    if (result.recovered || result.failed) {
+      console.info(
+        `Stale analysis recovery: ${result.recovered} recovered, ${result.failed} pending cleanup`
+      );
+    }
+  } catch (error) {
+    console.error(
+      "Initial stale analysis recovery failed:",
+      error.name || "RecoveryError"
+    );
+  }
+
+  const recoveryTimer = setInterval(() => {
+    recoverStaleAnalyses()
+      .then((result) => {
+        if (result.recovered || result.failed) {
+          console.info(
+            `Stale analysis recovery: ${result.recovered} recovered, ${result.failed} pending cleanup`
+          );
+        }
+      })
+      .catch((error) => {
+        console.error(
+          "Scheduled stale analysis recovery failed:",
+          error.name || "RecoveryError"
+        );
+      });
+  }, 60 * 1000);
+  recoveryTimer.unref();
 
   app.listen(PORT, () => {
     console.log(`DevSense server running on port ${PORT}`);

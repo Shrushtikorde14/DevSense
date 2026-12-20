@@ -47,13 +47,27 @@ const assessRepository = ({ metrics, graph }) => {
     );
   }
 
-  for (const cycle of graph.circularDependencies) {
+  for (const file of graph.metricsByFile.filter(
+    (item) => item.functions > HIGH_FUNCTION_COUNT_THRESHOLD
+  )) {
+    findings.push(
+      createFinding({
+        fileName: file.path,
+        issueType: "high-function-count",
+        severity: "medium",
+        description: `${file.path} contains ${file.functions} function declarations or expressions, above the ${HIGH_FUNCTION_COUNT_THRESHOLD}-function heuristic.`,
+        recommendation: "Review whether this module has separable responsibilities.",
+      })
+    );
+  }
+
+  for (const cycle of graph.circularDependencyPaths) {
     findings.push(
       createFinding({
         fileName: cycle[0],
         issueType: "circular-dependency",
         severity: "high",
-        description: `This file is in a circular dependency component: ${cycle.join(" -> ")}.`,
+        description: `Circular dependency path: ${cycle.join(" -> ")}.`,
         recommendation: "Inspect the cycle and consider introducing a lower-level shared module.",
       })
     );
@@ -75,10 +89,16 @@ const assessRepository = ({ metrics, graph }) => {
     findings.push(
       createFinding({
         fileName: parseError.path,
-        issueType: "parse-error",
+        issueType: /(?:^|\/)(?:jsconfig|tsconfig)\.json$/i.test(parseError.path)
+          ? "configuration-error"
+          : "parse-error",
         severity: "medium",
-        description: `Static parsing failed for ${parseError.path}: ${parseError.message}.`,
-        recommendation: "Check syntax and remember that only JavaScript and JSX are parsed.",
+        description: /(?:^|\/)(?:jsconfig|tsconfig)\.json$/i.test(parseError.path)
+          ? `Could not read path-alias configuration in ${parseError.path}: ${parseError.message}.`
+          : `Static parsing failed for ${parseError.path}: ${parseError.message}.`,
+        recommendation: /(?:^|\/)(?:jsconfig|tsconfig)\.json$/i.test(parseError.path)
+          ? "Use valid JSON in the project configuration; unsupported or invalid aliases may appear unresolved."
+          : "Check syntax. Only JavaScript and JSX source files are parsed.",
       })
     );
   }
@@ -161,18 +181,109 @@ const assessRepository = ({ metrics, graph }) => {
     100 - metrics.parserErrors.length * 15 - metrics.totalTodos * 2
   );
 
+  const complexityDrivers = [];
+  const parseErrorFiles = graph.metricsByFile.filter((file) => file.parseError).length;
+  if (largeFiles.length) {
+    complexityDrivers.push(
+      `${largeFiles.length} file(s) over ${LARGE_FILE_LINE_THRESHOLD} lines: -8 each.`
+    );
+  }
+  const highFunctionCount = countAt(
+    graph.metricsByFile,
+    (file) => file.functions > HIGH_FUNCTION_COUNT_THRESHOLD
+  );
+  if (highFunctionCount) {
+    complexityDrivers.push(
+      `${highFunctionCount} file(s) over ${HIGH_FUNCTION_COUNT_THRESHOLD} functions: -8 each.`
+    );
+  }
+  if (parseErrorFiles) {
+    complexityDrivers.push(
+      `${parseErrorFiles} source file(s) could not be parsed; complexity signals are incomplete.`
+    );
+  }
+  const dependencyDrivers = [];
+  if (graph.circularDependencies.length) {
+    dependencyDrivers.push(
+      `${graph.circularDependencies.length} cyclic component(s): -20 each.`
+    );
+  }
+  if (graph.unresolvedImports.length) {
+    dependencyDrivers.push(
+      `${graph.unresolvedImports.length} unresolved local import(s): -6 each.`
+    );
+  }
+  if (highFanOutFiles.length) {
+    dependencyDrivers.push(
+      `${highFanOutFiles.length} high-fan-out file(s): -4 each.`
+    );
+  }
+  if (parseErrorFiles) {
+    dependencyDrivers.push(
+      `${parseErrorFiles} source file(s) could not be parsed; import signals are incomplete.`
+    );
+  }
+  if (
+    Number.isInteger(metrics.unusedDependencyCount) &&
+    metrics.unusedDependencyCount
+  ) {
+    dependencyDrivers.push(
+      `${metrics.unusedDependencyCount} declared package(s) absent from scanned imports: -2 each.`
+    );
+  }
+  const maintainabilityDrivers = [];
+  if (largeFiles.length) {
+    maintainabilityDrivers.push(
+      `${largeFiles.length} file(s) over ${LARGE_FILE_LINE_THRESHOLD} lines: -12 each.`
+    );
+  }
+  if (metrics.duplicateCodeIndicators) {
+    maintainabilityDrivers.push(
+      `${metrics.duplicateCodeIndicators} repeated-line indicator(s): -8 each.`
+    );
+  }
+  const codeHygieneDrivers = [];
+  if (metrics.parserErrors.length) {
+    codeHygieneDrivers.push(
+      `${metrics.parserErrors.length} source/config parse issue(s): -15 each.`
+    );
+  }
+  if (metrics.totalTodos) {
+    codeHygieneDrivers.push(
+      `${metrics.totalTodos} TODO/FIXME/HACK marker(s): -2 each.`
+    );
+  }
+
   const dimensions = {
-    complexity: { score: complexityScore, weight: HEALTH_WEIGHTS.complexity },
+    complexity: {
+      score: complexityScore,
+      weight: HEALTH_WEIGHTS.complexity,
+      drivers: complexityDrivers,
+    },
     dependencyHealth: {
       score: dependencyScore,
       weight: HEALTH_WEIGHTS.dependencyHealth,
+      drivers: dependencyDrivers,
     },
     maintainability: {
       score: maintainabilityScore,
       weight: HEALTH_WEIGHTS.maintainability,
+      drivers: maintainabilityDrivers,
     },
-    testSignals: { score: testScore, weight: HEALTH_WEIGHTS.testSignals },
-    codeHygiene: { score: codeHygieneScore, weight: HEALTH_WEIGHTS.codeHygiene },
+    testSignals: {
+      score: testScore,
+      weight: HEALTH_WEIGHTS.testSignals,
+      drivers: [
+        metrics.testIndicator.hasTests
+          ? "At least one likely test file detected; test execution and coverage are not measured."
+          : "No likely test file detected; this is a filename heuristic, not a test result.",
+      ],
+    },
+    codeHygiene: {
+      score: codeHygieneScore,
+      weight: HEALTH_WEIGHTS.codeHygiene,
+      drivers: codeHygieneDrivers,
+    },
   };
 
   const healthScore = clampScore(

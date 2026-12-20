@@ -1,5 +1,6 @@
 
 const Project = require("../models/Project");
+const { randomUUID } = require("node:crypto");
 const mongoose = require("mongoose");
 const { cleanupProjectRecordsAndArchive } = require("../services/projectCleanupService");
 
@@ -106,6 +107,7 @@ const deleteProject = async (req, res) => {
     }
 
     const staleDeletionBefore = new Date(Date.now() - DELETION_LEASE_MS);
+    const deletionLeaseId = randomUUID();
     const project = await Project.findOneAndUpdate(
       {
         _id: id,
@@ -124,10 +126,11 @@ const deleteProject = async (req, res) => {
         $set: {
           deletionStatus: "deleting",
           deletionStartedAt: new Date(),
+          deletionLeaseId,
         },
       },
       { new: true }
-    ).select("+uploadedFilePath +deletionStatus");
+    ).select("+uploadedFilePath +deletionStatus +deletionLeaseId");
 
     if (!project) {
       const existingProject = await Project.findOne({ _id: id, ownerId }).select(
@@ -151,21 +154,47 @@ const deleteProject = async (req, res) => {
       });
     }
 
+    const heartbeat = setInterval(() => {
+      Project.updateOne(
+        { _id: id, ownerId, deletionStatus: "deleting", deletionLeaseId },
+        { $set: { deletionStartedAt: new Date() } }
+      ).then((result) => {
+        if (result.matchedCount !== 1) clearInterval(heartbeat);
+      }).catch((error) => {
+        console.error("Could not renew the project deletion lease:", error.message);
+      });
+    }, Math.floor(DELETION_LEASE_MS / 3));
+    heartbeat.unref();
+
     try {
       await cleanupProjectRecordsAndArchive(project);
       const deletion = await Project.deleteOne({
         _id: id,
         ownerId,
         deletionStatus: "deleting",
+        deletionLeaseId,
       });
       if (deletion.deletedCount !== 1) {
-        throw new Error("Project record was not removed after cleanup");
+        const remainingProject = await Project.findOne({ _id: id, ownerId }).select(
+          "+deletionStatus"
+        );
+        if (!remainingProject) {
+          return res.status(200).json({
+            message: "Project deleted successfully",
+          });
+        }
+        return res.status(409).json({
+          message: "Project cleanup is being completed by another request",
+        });
       }
     } catch (error) {
       try {
         const statusUpdate = await Project.updateOne(
-          { _id: id, ownerId, deletionStatus: "deleting" },
-          { $set: { deletionStatus: "cleanup_failed" } }
+          { _id: id, ownerId, deletionStatus: "deleting", deletionLeaseId },
+          {
+            $set: { deletionStatus: "cleanup_failed" },
+            $unset: { deletionLeaseId: 1 },
+          }
         );
         if (statusUpdate.matchedCount !== 1) {
           console.error("Could not record the incomplete project cleanup state");
@@ -177,6 +206,8 @@ const deleteProject = async (req, res) => {
       return res.status(500).json({
         message: "Project cleanup is incomplete. Retry deleting this project.",
       });
+    } finally {
+      clearInterval(heartbeat);
     }
 
     return res.status(200).json({

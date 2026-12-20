@@ -40,12 +40,17 @@ const parseSourceFile = ({ path, source }) => {
       CallExpression(nodePath) {
         const { callee, arguments: args } = nodePath.node;
         if (
-          callee.type === "Identifier" &&
-          callee.name === "require" &&
+          ((callee.type === "Identifier" && callee.name === "require") ||
+            callee.type === "Import") &&
           args.length === 1 &&
           args[0].type === "StringLiteral"
         ) {
           imports.push(args[0].value);
+        }
+      },
+      ImportExpression(nodePath) {
+        if (nodePath.node.source.type === "StringLiteral") {
+          imports.push(nodePath.node.source.value);
         }
       },
       Function() {

@@ -76,7 +76,12 @@ async function withModelMocks(options, callback) {
 
   Project.findOneAndUpdate = (filter, update) => {
     calls.push(["claim", filter, update]);
-    return { select: async () => (options.claimed === false ? null : project) };
+    return {
+      select: async () =>
+        options.claimed === false
+          ? null
+          : { ...project, deletionLeaseId: update.$set.deletionLeaseId },
+    };
   };
   Project.findOne = (filter) => {
     calls.push(["find-owned", filter]);
@@ -89,6 +94,7 @@ async function withModelMocks(options, callback) {
   };
   Project.deleteOne = async (filter) => {
     calls.push(["project-delete", filter]);
+    if (options.leaseLost) return { deletedCount: 0 };
     if (options.failAt === "project") throw new Error("project deletion failed");
     return { deletedCount: 1 };
   };
@@ -150,6 +156,10 @@ test("Project deletion removes related records, the archive, and the owned proje
     assert.equal(calls.find(([name]) => name === "review-delete")[1].projectId, projectId);
     assert.equal(calls.find(([name]) => name === "analysis-delete")[1].projectId, projectId);
     assert.equal(calls.find(([name]) => name === "project-delete")[1].ownerId, ownerId);
+    assert.equal(
+      calls.find(([name]) => name === "project-delete")[1].deletionLeaseId,
+      calls.find(([name]) => name === "claim")[2].$set.deletionLeaseId
+    );
     await assert.rejects(fs.access(archive.filePath));
   });
 });
@@ -226,9 +236,41 @@ test("A database cleanup failure is reported and leaves the project retryable", 
       );
       const statusUpdate = calls.find(([name]) => name === "project-status");
       assert.equal(statusUpdate[1].ownerId, ownerId);
+      assert.equal(
+        statusUpdate[1].deletionLeaseId,
+        calls.find(([name]) => name === "claim")[2].$set.deletionLeaseId
+      );
       assert.equal(statusUpdate[2].$set.deletionStatus, "cleanup_failed");
     }
   );
+});
+
+test("A failed cleanup can be retried and complete idempotently", async () => {
+  const ownerId = new mongoose.Types.ObjectId();
+  const projectId = new mongoose.Types.ObjectId();
+  const options = { ownerId, projectId, failAt: "review" };
+
+  await withModelMocks(options, async ({ calls }) => {
+    const failed = await deleteRequest(projectId, ownerId);
+    assert.equal(failed.statusCode, 500);
+
+    options.failAt = undefined;
+    const retried = await deleteRequest(projectId, ownerId);
+    assert.equal(retried.statusCode, 200);
+    assert.equal(
+      calls.filter(([name]) => name === "dependency-delete").length,
+      2
+    );
+    assert.equal(calls.filter(([name]) => name === "review-delete").length, 2);
+    assert.equal(calls.filter(([name]) => name === "project-delete").length, 1);
+    assert.ok(
+      calls.some(
+        ([name, filter]) =>
+          name === "claim" &&
+          filter.$or[0].deletionStatus.$in.includes("cleanup_failed")
+      )
+    );
+  });
 });
 
 test("An archive cleanup failure is reported without deleting the project", async () => {
@@ -282,6 +324,22 @@ test("Project deletion refuses to race an active repository analysis", async () 
 
       assert.equal(response.statusCode, 409);
       assert.equal(calls.some(([name]) => name.endsWith("-delete")), false);
+    }
+  );
+});
+
+test("A superseded cleanup lease cannot delete the project or mark another attempt failed", async () => {
+  const ownerId = new mongoose.Types.ObjectId();
+  const projectId = new mongoose.Types.ObjectId();
+
+  await withModelMocks(
+    { ownerId, projectId, leaseLost: true },
+    async ({ calls }) => {
+      const response = await deleteRequest(projectId, ownerId);
+
+      assert.equal(response.statusCode, 409);
+      assert.match(response.body.message, /another request/);
+      assert.equal(calls.some(([name]) => name === "project-status"), false);
     }
   );
 });

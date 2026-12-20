@@ -20,7 +20,7 @@ const errorHandler = (error, _req, res, next) => {
     return res.status(400).json({ message: "Invalid request data" });
   }
 
-  console.error("Unhandled API error:", error.message);
+  console.error("Unhandled API error:", error.name || "UnknownError");
   return res.status(500).json({ message: "Internal server error" });
 };
 

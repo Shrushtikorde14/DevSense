@@ -68,7 +68,7 @@ const register = async (req, res) => {
       return res.status(400).json({ message: "Invalid registration data" });
     }
 
-    console.error("Registration error:", error.message);
+    console.error("Registration error:", error.name || "UnknownError");
     return res.status(500).json({
       message: "Registration failed",
     });
@@ -124,7 +124,7 @@ const login = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Login error:", error.message);
+    console.error("Login error:", error.name || "UnknownError");
     return res.status(500).json({
       message: "Login failed",
     });

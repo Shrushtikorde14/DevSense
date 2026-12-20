@@ -161,6 +161,10 @@ test("Project validates owner and upload/analysis states and hides internal path
     storedFileName: "7ffb0ac4-a7b5-48f7-937b-2e98a71856f8.zip",
     uploadSizeBytes: 123,
     uploadedAt,
+    analysisJobId: "private-job-id",
+    analysisHeartbeatAt: new Date(),
+    analysisCleanupPending: true,
+    deletionLeaseId: "private-deletion-lease",
   });
 
   await project.validate();
@@ -168,6 +172,10 @@ test("Project validates owner and upload/analysis states and hides internal path
   assert.equal(project.uploadStatus, "pending");
   assert.equal(project.analysisStatus, "pending");
   assert.equal(project.toJSON().uploadedFilePath, undefined);
+  assert.equal(project.toJSON().analysisJobId, undefined);
+  assert.equal(project.toJSON().analysisHeartbeatAt, undefined);
+  assert.equal(project.toJSON().analysisCleanupPending, undefined);
+  assert.equal(project.toJSON().deletionLeaseId, undefined);
   assert.equal(project.uploadSizeBytes, 123);
   assert.equal(project.uploadedAt.getTime(), uploadedAt.getTime());
   assert.ok(
@@ -227,13 +235,23 @@ test("Dependency validates graph endpoints and derives node/edge totals", async 
       { id: "src/App.jsx", fileName: "src/App.jsx" },
       { id: "src/main.jsx", fileName: "src/main.jsx" },
     ],
-    edges: [{ source: "src/App.jsx", target: "src/main.jsx" }],
+    edges: [
+      { source: "src/App.jsx", target: "src/main.jsx" },
+      { source: "src/main.jsx", target: "src/App.jsx" },
+    ],
     circularDependencies: [["src/App.jsx", "src/main.jsx"]],
+    circularDependencyPaths: [
+      ["src/App.jsx", "src/main.jsx", "src/App.jsx"],
+    ],
+    circularEdges: [
+      { source: "src/App.jsx", target: "src/main.jsx" },
+      { source: "src/main.jsx", target: "src/App.jsx" },
+    ],
   });
 
   await graph.validate();
   assert.equal(graph.totalNodes, 2);
-  assert.equal(graph.totalEdges, 1);
+  assert.equal(graph.totalEdges, 2);
   assert.ok(
     Dependency.schema.indexes().some(
       ([keys, options]) => keys.analysisId === 1 && options.unique === true
@@ -248,6 +266,26 @@ test("Dependency validates graph endpoints and derives node/edge totals", async 
   });
   await assert.rejects(invalid.validate(), (error) =>
     Boolean(error.errors["edges.0"])
+  );
+
+  const invalidCycle = new Dependency({
+    projectId,
+    analysisId: id(),
+    nodes: [
+      { id: "src/App.jsx", fileName: "src/App.jsx" },
+      { id: "src/main.jsx", fileName: "src/main.jsx" },
+    ],
+    edges: [{ source: "src/App.jsx", target: "src/main.jsx" }],
+    circularDependencyPaths: [
+      ["src/App.jsx", "src/main.jsx", "src/App.jsx"],
+    ],
+  });
+  await assert.rejects(
+    invalidCycle.validate(),
+    (error) =>
+      Object.keys(error.errors).some((key) =>
+        key.startsWith("circularDependencyPaths")
+      )
   );
 });
 
