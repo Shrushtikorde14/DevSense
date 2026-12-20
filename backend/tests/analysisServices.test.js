@@ -245,6 +245,131 @@ test("Repository analysis computes real source metrics, cycles, and findings", a
   }
 });
 
+test("CSS and JSON imports with matching source basenames do not create self-cycles", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "devsense-asset-cycle-test-"));
+  const extractionRoot = path.join(workspace, "extract");
+  const archive = await createZip([
+    {
+      name: "repo/jsconfig.json",
+      content: JSON.stringify({
+        compilerOptions: { baseUrl: ".", paths: { "@/*": ["src/*"] } },
+      }),
+    },
+    { name: "repo/src/App.js", content: 'import "./App.css";\n' },
+    { name: "repo/src/App.css", content: "body { color: red; }\n" },
+    { name: "repo/src/data.js", content: 'import data from "./data.json";\nexport default data;\n' },
+    { name: "repo/src/data.json", content: "{\"value\":1}" },
+    { name: "repo/src/main.jsx", content: 'import "@/App.css";\n' },
+  ]);
+
+  try {
+    await extractRepositoryArchive(archive, extractionRoot);
+    const result = await analyzeRepository({
+      rootDirectory: extractionRoot,
+      archiveName: "assets.zip",
+      projectId: "65a000000000000000000003",
+    });
+
+    assert.deepEqual(result.graph.edges, []);
+    assert.deepEqual(result.graph.circularDependencies, []);
+    assert.deepEqual(result.graph.circularDependencyPaths, []);
+    assert.deepEqual(result.graph.circularEdges, []);
+    assert.equal(result.analysis.circularDependencyCount, 0);
+    assert.equal(
+      result.findings.some((finding) => finding.issueType === "circular-dependency"),
+      false
+    );
+  } finally {
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("An explicit TypeScript import does not fall back to a same-basename JavaScript file", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "devsense-unsupported-import-test-"));
+  const extractionRoot = path.join(workspace, "extract");
+  const archive = await createZip([
+    { name: "repo/src/App.js", content: 'import "./App.ts";\n' },
+    { name: "repo/src/App.ts", content: "export const app = true;\n" },
+  ]);
+
+  try {
+    await extractRepositoryArchive(archive, extractionRoot);
+    const result = await analyzeRepository({
+      rootDirectory: extractionRoot,
+      archiveName: "unsupported-import.zip",
+      projectId: "65a000000000000000000005",
+    });
+
+    assert.deepEqual(result.graph.edges, []);
+    assert.deepEqual(result.graph.circularDependencies, []);
+    assert.deepEqual(result.analysis.unresolvedImports, [
+      { path: "repo/src/App.js", source: "./App.ts" },
+    ]);
+  } finally {
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("CSS and JSON imports with query suffixes do not create source edges or cycles", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "devsense-query-asset-test-"));
+  const extractionRoot = path.join(workspace, "extract");
+  const archive = await createZip([
+    { name: "repo/src/App.js", content: 'import "./App.css?inline";\n' },
+    { name: "repo/src/App.css", content: "body { color: red; }\n" },
+    {
+      name: "repo/src/data.js",
+      content: 'import data from "./data.json?raw";\nexport default data;\n',
+    },
+    { name: "repo/src/data.json", content: "{\"value\":1}" },
+  ]);
+
+  try {
+    await extractRepositoryArchive(archive, extractionRoot);
+    const result = await analyzeRepository({
+      rootDirectory: extractionRoot,
+      archiveName: "query-assets.zip",
+      projectId: "65a000000000000000000006",
+    });
+
+    assert.deepEqual(result.graph.edges, []);
+    assert.deepEqual(result.graph.circularDependencies, []);
+    assert.deepEqual(result.graph.circularDependencyPaths, []);
+    assert.deepEqual(result.graph.circularEdges, []);
+    assert.equal(result.analysis.circularDependencyCount, 0);
+  } finally {
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("A genuine source self-import remains a circular dependency", async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "devsense-self-cycle-test-"));
+  const extractionRoot = path.join(workspace, "extract");
+  const selfPath = "repo/src/self.js";
+  const archive = await createZip([
+    { name: selfPath, content: 'import "./self.js";\n' },
+  ]);
+
+  try {
+    await extractRepositoryArchive(archive, extractionRoot);
+    const result = await analyzeRepository({
+      rootDirectory: extractionRoot,
+      archiveName: "self-import.zip",
+      projectId: "65a000000000000000000004",
+    });
+
+    assert.deepEqual(result.graph.edges, [{ source: selfPath, target: selfPath }]);
+    assert.deepEqual(result.graph.circularDependencies, [[selfPath]]);
+    assert.deepEqual(result.graph.circularDependencyPaths, [[selfPath, selfPath]]);
+    assert.deepEqual(result.graph.circularEdges, [{ source: selfPath, target: selfPath }]);
+    assert.equal(result.analysis.circularDependencyCount, 1);
+    assert.ok(
+      result.findings.some((finding) => finding.issueType === "circular-dependency")
+    );
+  } finally {
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("Import analysis resolves aliases and literal dynamic imports without treating assets as JS", async () => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "devsense-import-test-"));
   const extractionRoot = path.join(workspace, "extract");

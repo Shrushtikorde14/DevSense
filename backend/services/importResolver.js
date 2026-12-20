@@ -7,26 +7,21 @@ const resolveSourcePath = (basePath, knownFiles) => {
   const normalized = path.posix.normalize(basePath).replace(/^\.\//, "");
   if (normalized === ".." || normalized.startsWith("../")) return null;
 
-  const candidates = [normalized];
   const extension = path.posix.extname(normalized);
 
   if (extension) {
-    if (RESOLUTION_EXTENSIONS.includes(extension.toLowerCase())) {
-      return knownFiles.has(normalized) ? normalized : null;
-    }
-    const withoutExtension = normalized.slice(0, -extension.length);
-    for (const fallbackExtension of RESOLUTION_EXTENSIONS) {
-      candidates.push(`${withoutExtension}${fallbackExtension}`);
-    }
-  } else {
-    for (const fallbackExtension of RESOLUTION_EXTENSIONS) {
-      candidates.push(`${normalized}${fallbackExtension}`);
-    }
-    for (const fallbackExtension of RESOLUTION_EXTENSIONS) {
-      candidates.push(path.posix.join(normalized, `index${fallbackExtension}`));
-    }
+    return RESOLUTION_EXTENSIONS.includes(extension.toLowerCase()) &&
+      knownFiles.has(normalized)
+      ? normalized
+      : null;
   }
 
+  const candidates = [
+    ...RESOLUTION_EXTENSIONS.map((fallbackExtension) => `${normalized}${fallbackExtension}`),
+    ...RESOLUTION_EXTENSIONS.map((fallbackExtension) =>
+      path.posix.join(normalized, `index${fallbackExtension}`)
+    ),
+  ];
   return candidates.find((candidate) => knownFiles.has(candidate)) || null;
 };
 
@@ -96,13 +91,18 @@ const resolveLocalImport = (
   const cleanSpecifier = stripImportQuery(specifier);
   const extension = path.posix.extname(cleanSpecifier).toLowerCase();
 
+  if (isAssetImport(specifier)) {
+    return /^(?:\.|\/|@\/|~\/|#)/.test(specifier)
+      ? { kind: "asset" }
+      : { kind: "external" };
+  }
+
   if (specifier.startsWith(".") || specifier.startsWith("/")) {
     const basePath = specifier.startsWith("/")
       ? cleanSpecifier.slice(1)
       : path.posix.join(path.posix.dirname(importerPath), cleanSpecifier);
     const resolved = resolveSourcePath(basePath, knownFiles);
     if (resolved) return { kind: "local", target: resolved };
-    if (isAssetImport(specifier)) return { kind: "asset" };
     if (extension && knownPaths.has(path.posix.normalize(basePath))) {
       if (/\.(?:ts|tsx|mts|cts)$/i.test(cleanSpecifier)) {
         return { kind: "unresolved" };
@@ -114,11 +114,6 @@ const resolveLocalImport = (
 
   const alias = resolveAlias(cleanSpecifier, configs, knownFiles);
   if (alias) return alias;
-  if (isAssetImport(specifier)) {
-    return /^(?:\.|\/|@\/|~\/|#)/.test(specifier)
-      ? { kind: "asset" }
-      : { kind: "external" };
-  }
   if (/^(?:@\/|~\/|#)/.test(specifier)) return { kind: "unresolved" };
   if (extension && !RESOLUTION_EXTENSIONS.includes(extension)) {
     return { kind: "ignored" };
