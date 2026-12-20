@@ -316,7 +316,7 @@ test("Owned-project middleware scopes access to the authenticated user", async (
   let observedFilter;
   Project.findOne = (filter) => {
     observedFilter = filter;
-    return Promise.resolve(null);
+    return { select: async () => null };
   };
 
   try {

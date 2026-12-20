@@ -18,7 +18,12 @@ const requireOwnedProject = async (req, res, next) => {
       return res.status(404).json({ message: "Project not found" });
     }
     if (project.deletionStatus !== "active") {
-      return res.status(409).json({ message: "Project deletion is in progress" });
+      return res.status(409).json({
+        message:
+          project.deletionStatus === "cleanup_failed"
+            ? "Project cleanup is incomplete; retry project deletion"
+            : "Project deletion is in progress",
+      });
     }
 
     req.project = project;

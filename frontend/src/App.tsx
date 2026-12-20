@@ -78,7 +78,7 @@ const pages = [
   ["history", "Analysis History", "clock"],
   ["settings", "Settings", "settings"],
 ] as const;
-type Page = (typeof pages)[number][0] | "review" | "login" | "register" | "reset" | "components";
+type Page = (typeof pages)[number][0] | "review" | "login" | "register" | "reset";
 type Finding = {
   id?: string;
   file: string;
@@ -1672,7 +1672,7 @@ function Confirm({ name, cancel, yes }: { name: string; cancel: () => void; yes:
 const validPage = () => {
   const hash = window.location.hash.slice(1);
   return (
-    [...pages.map((p) => p[0]), "review", "login", "register", "reset", "components"].includes(hash)
+    [...pages.map((p) => p[0]), "review", "login", "register", "reset"].includes(hash)
       ? hash
       : "dashboard"
   ) as Page;
@@ -1704,7 +1704,7 @@ export default function App() {
   const selected = analysisView ?? projects.find((p) => p.id === active) ?? latest;
   const title =
     pages.find((p) => p[0] === page)?.[1] ??
-    (page === "components" ? "Component Library" : "Analysis Review");
+    "Analysis Review";
   const initials =
     profile.name
       .trim()
@@ -2230,7 +2230,6 @@ export default function App() {
                 {(
                   [
                     ["settings", "Settings"],
-                    ["components", "Component Library"],
                     ["login", "Sign out"],
                   ] as const
                 ).map(([key, label]) => (
@@ -2422,72 +2421,6 @@ export default function App() {
         )}
         {page === "settings" && (
           <Settings profile={profile} update={setProfile} notify={setToast} logout={logout} />
-        )}
-        {page === "components" && (
-          <>
-            <PageTitle
-              label="DevSense foundations"
-              title="Component Library"
-              detail="Brand colours, typography and the building blocks used throughout the workspace."
-            />
-            <div className="grid gap-5 xl:grid-cols-2">
-              <Section title="Colour palette">
-                <div className="grid grid-cols-2 gap-3 p-5 sm:grid-cols-4">
-                  {[
-                    ["Primary", "#CB7087"],
-                    ["Secondary", "#EDBECA"],
-                    ["Soft accent", "#FFD6DC"],
-                    ["Warm surface", "#FFF1E4"],
-                  ].map(([label, hex]) => (
-                    <div key={hex}>
-                      <div
-                        className="h-16 rounded-lg border border-line"
-                        style={{ background: hex }}
-                      />
-                      <p className="mt-2 font-semibold">{label}</p>
-                      <code className="text-muted">{hex}</code>
-                    </div>
-                  ))}
-                </div>
-              </Section>
-              <Section title="Typography · Inter">
-                <div className="space-y-2 p-5">
-                  <p className="text-3xl font-bold tracking-tight">Workspace heading</p>
-                  <p className="text-xl font-bold">Section heading</p>
-                  <p className="text-muted">Readable supporting copy.</p>
-                </div>
-              </Section>
-              <Section title="Actions">
-                <div className="flex flex-wrap gap-2 p-5">
-                  <Button variant="primary" onClick={upload} icon="plus">
-                    Primary action
-                  </Button>
-                  <Button onClick={() => setToast("Secondary action selected.")}>
-                    Secondary action
-                  </Button>
-                  <Button disabled>Disabled</Button>
-                </div>
-              </Section>
-              <Section title="Status and fields">
-                <div className="grid gap-4 p-5">
-                  <div className="flex flex-wrap gap-2">
-                    {levels.map(([label]) => (
-                      <Badge key={label} severity={label}>
-                        {label}
-                      </Badge>
-                    ))}
-                    <Badge>Local scan</Badge>
-                  </div>
-                  <Field
-                    label="Example email field"
-                    name="email"
-                    type="email"
-                    placeholder="you@company.com"
-                  />
-                </div>
-              </Section>
-            </div>
-          </>
         )}
         <footer className="mt-7 flex flex-wrap justify-between gap-2 border-t border-line pt-4 pb-1 text-muted">
           <span>DevSense · Codebase Intelligence</span>

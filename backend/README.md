@@ -34,6 +34,22 @@ continue to filter by both project ID and the authenticated `ownerId`; future
 analysis, dependency and review endpoints verify ownership of the parent
 project before returning project data.
 
+## Project deletion and cleanup recovery
+
+Project deletion is an owner-scoped, retryable cleanup workflow rather than a
+MongoDB cascade. It first claims the project and blocks uploads while an
+analysis is processing or deletion is underway. It then removes dependencies,
+reviews, every historical analysis, the private ZIP archive, and finally the
+project document. Missing archive files are treated as already removed.
+
+The project remains as a private cleanup marker until every step succeeds. If
+database or filesystem cleanup fails, the API returns an error and records
+`cleanup_failed`; an authenticated retry resumes the idempotent cleanup. A
+stale in-progress claim can also be retried after five minutes. This ordered
+strategy avoids requiring MongoDB replica-set transactions, and keeps the
+project available for recovery because filesystem operations cannot join a
+MongoDB transaction.
+
 ## Repository analysis
 
 `POST /api/projects/:id/upload` accepts one ZIP archive in multipart form-data
