@@ -24,10 +24,11 @@ export type ApiAnalysisSummary = {
   totalLines: number;
   totalImports: number;
   totalDependencies: number;
-  codeQualityScore: number;
-  healthScore: number;
-  riskOverview: { high: number; medium: number; low: number };
+  codeQualityScore: number | null;
+  healthScore: number | null;
+  riskOverview: { high: number; medium: number; low: number } | null;
   testIndicator: { testFiles: number; hasTests: boolean; coveragePercentage: number | null };
+  scoreBreakdown?: Record<string, { score: number; weight: number; drivers?: string[] }>;
   externalDependencies: string[];
   metricsByFile: Array<{ path: string }>;
   parserErrors: Array<{ path: string; message: string }>;
@@ -56,6 +57,8 @@ export type ApiGraph = {
   nodes: Array<{ id: string; fileName: string }>;
   edges: Array<{ source: string; target: string }>;
   circularDependencies: string[][];
+  circularDependencyPaths?: string[][];
+  circularEdges?: Array<{ source: string; target: string }>;
   totalNodes: number;
   totalEdges: number;
 };

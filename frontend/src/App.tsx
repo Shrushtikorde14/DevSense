@@ -18,6 +18,7 @@ import {
   type ApiReview,
   type ApiUser,
 } from "./api";
+import { selectDashboardProject } from "./dashboardSelection.mjs";
 
 const paths = {
   logo: "m8 6-5 6 5 6m8-12 5 6-5 6m-2-14-4 16",
@@ -99,15 +100,21 @@ type Project = {
   edges: [string, string][];
   findings: Finding[];
   cycles?: string[][];
+  cyclePaths?: string[][];
+  cycleEdges?: [string, string][];
   analysisId?: string;
   analysisStatus?: ApiProject["analysisStatus"];
   analysisHistory?: ApiAnalysisSummary[];
-  qualityScore?: number;
-  healthScore?: number;
+  restorationError?: string;
+  graphUnavailable?: boolean;
+  reviewsUnavailable?: boolean;
+  qualityScore?: number | null;
+  healthScore?: number | null;
   totalLines?: number;
   totalImports?: number;
   totalDependencies?: number;
-  riskOverview?: { high: number; medium: number; low: number };
+  riskOverview?: { high: number; medium: number; low: number } | null;
+  scoreBreakdown?: ApiAnalysis["scoreBreakdown"];
 };
 const surface = "rounded-2xl border border-line bg-white shadow-[0_2px_4px_#33202c04]";
 const inputStyle =
@@ -324,21 +331,23 @@ const MAX = 10 * 1024 * 1024;
 
 function mapProject(
   project: ApiProject,
-  analysis?: ApiAnalysis,
+  analysis?: ApiAnalysisSummary,
   graph?: ApiGraph,
   reviews: ApiReview[] = [],
 ): Project {
-  const date = analysis?.createdAt ?? project.uploadedAt ?? project.createdAt;
+  const parsedDate = Date.parse(analysis?.createdAt ?? project.uploadedAt ?? project.createdAt);
   return {
     id: project._id,
     name: project.name,
-    date: Date.parse(date),
+    date: Number.isFinite(parsedDate) ? parsedDate : 0,
     size: project.uploadSizeBytes ?? 0,
     files: analysis?.metricsByFile.map((file) => file.path) ?? [],
     tests: analysis?.testIndicator.testFiles ?? 0,
     packages: analysis?.externalDependencies ?? null,
     edges: graph?.edges.map((edge) => [edge.source, edge.target]) ?? [],
     cycles: graph?.circularDependencies ?? [],
+    cyclePaths: graph?.circularDependencyPaths,
+    cycleEdges: graph?.circularEdges?.map((edge) => [edge.source, edge.target] as [string, string]),
     findings: reviews.map((review) => ({
       id: review._id,
       file: review.fileName,
@@ -357,6 +366,7 @@ function mapProject(
     totalImports: analysis?.totalImports,
     totalDependencies: analysis?.totalDependencies,
     riskOverview: analysis?.riskOverview,
+    scoreBreakdown: analysis?.scoreBreakdown,
   };
 }
 
@@ -364,15 +374,31 @@ async function loadProject(project: ApiProject, token: string): Promise<Project>
   const { analyses } = await listAnalyses(token, project._id);
   if (!analyses.length) return { ...mapProject(project), analysisHistory: [] };
 
-  const latest: ApiAnalysisSummary = analyses[0];
-  const [analysisResult, graphResult, reviewsResult] = await Promise.all([
+  const orderedAnalyses = [...analyses].sort(
+    (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
+  );
+  const latest: ApiAnalysisSummary = orderedAnalyses[0];
+  const [analysisResult, graphResult, reviewsResult] = await Promise.allSettled([
     getAnalysis(token, project._id, latest._id),
     getGraph(token, project._id, latest._id),
     getReviews(token, project._id, latest._id),
   ]);
+  const analysis = analysisResult.status === "fulfilled" ? analysisResult.value.analysis : latest;
+  const graph = graphResult.status === "fulfilled" ? graphResult.value.graph : undefined;
+  const reviews = reviewsResult.status === "fulfilled" ? reviewsResult.value.reviews : [];
+  const failures = [analysisResult, graphResult, reviewsResult]
+    .filter((result) => result.status === "rejected")
+    .map((result) =>
+      result.status === "rejected" && result.reason instanceof Error
+        ? result.reason.message
+        : "Analysis details are unavailable",
+    );
   return {
-    ...mapProject(project, analysisResult.analysis, graphResult.graph, reviewsResult.reviews),
-    analysisHistory: analyses,
+    ...mapProject(project, analysis, graph, reviews),
+    analysisHistory: orderedAnalyses,
+    restorationError: failures.length ? failures.join("; ") : undefined,
+    graphUnavailable: graphResult.status === "rejected",
+    reviewsUnavailable: reviewsResult.status === "rejected",
   };
 }
 
@@ -560,19 +586,32 @@ function Trend({
   const cutoff = Date.now() - Number(period) * 24 * 60 * 60 * 1000;
   const scores = projects
     .flatMap((project) =>
-      (project.analysisHistory ?? []).map((analysis) => ({
-        id: `${project.id}-${analysis._id}`,
-        name: project.name,
-        date: Date.parse(analysis.createdAt),
-        qualityScore: analysis.codeQualityScore,
-      })),
+      (project.analysisHistory ?? []).flatMap((analysis) => {
+        const date = Date.parse(analysis.createdAt);
+        const qualityScore = analysis.codeQualityScore;
+        if (
+          !Number.isFinite(date) ||
+          date < cutoff ||
+          typeof qualityScore !== "number" ||
+          !Number.isFinite(qualityScore)
+        ) {
+          return [];
+        }
+        return [
+          {
+            id: `${project.id}-${analysis._id}`,
+            name: project.name,
+            date,
+            qualityScore,
+          },
+        ];
+      }),
     )
-    .filter((analysis) => analysis.date >= cutoff)
     .sort((left, right) => left.date - right.date);
   const points = scores
     .map((project, index) => {
       const x = scores.length === 1 ? 50 : 8 + (index * 84) / (scores.length - 1);
-      return `${x},${100 - (project.qualityScore ?? 0)}`;
+      return `${x},${100 - project.qualityScore}`;
     })
     .join(" ");
   return (
@@ -655,13 +694,17 @@ function Trend({
 }
 function Risks({ project }: { project?: Project }) {
   return (
-    <Section title="Risk Overview" detail="Findings by severity.">
+    <Section
+      title="Static Findings by Severity"
+      detail="Severity labels describe analyzer findings; they are not security risk ratings."
+    >
       <div className="space-y-3 px-5 py-4">
         {levels.map(([label, dot]) => {
           const key = label.toLowerCase() as "high" | "medium" | "low";
-          const value =
-            project?.riskOverview?.[key] ??
-            project?.findings.filter((f) => f.severity === label).length;
+          const value = project?.analysisId
+            ? (project.riskOverview?.[key] ??
+              project.findings.filter((f) => f.severity === label).length)
+            : null;
           return (
             <div
               key={label}
@@ -679,7 +722,11 @@ function Risks({ project }: { project?: Project }) {
 }
 function Tests({ project }: { project?: Project }) {
   return (
-    <Section title="Test Indicator" detail="Test files in your latest scan." className="h-full">
+    <Section
+      title="Test Indicator"
+      detail="Static filename heuristic; execution and coverage are not measured."
+      className="h-full"
+    >
       <div className="flex items-center gap-3 px-5 py-4">
         <Tile icon="flask" />
         <div>
@@ -691,7 +738,7 @@ function Tests({ project }: { project?: Project }) {
           <p className="mt-0.5 text-muted">
             {project
               ? project.tests
-                ? "Tests are present"
+                ? "Likely test files detected"
                 : "No test files detected"
               : "No test data available"}
           </p>
@@ -1057,10 +1104,16 @@ function Graph({
   const [selected, setSelected] = useState("");
   const files = project?.files ?? [];
   const matches = files.filter((f) => f.toLowerCase().includes(query.trim().toLowerCase()));
-  const focus = files.includes(selected) ? selected : matches[0];
-  const adjacent =
-    project?.edges.filter((e) => e.includes(focus)).map((e) => (e[0] === focus ? e[1] : e[0])) ??
-    [];
+  const focus = project?.graphUnavailable
+    ? undefined
+    : files.includes(selected)
+      ? selected
+      : matches[0];
+  const adjacent = focus
+    ? (project?.edges
+        .filter(([source, target]) => source === focus || target === focus)
+        .map(([source, target]) => (source === focus ? target : source)) ?? [])
+    : [];
   const nodes = focus
     ? [focus, ...new Set([...adjacent, ...matches].filter((f) => f !== focus))].slice(0, 9)
     : [];
@@ -1071,7 +1124,18 @@ function Graph({
           50 + 33 * Math.cos(((i - 1) / Math.max(1, nodes.length - 1)) * Math.PI * 2),
           50 + 34 * Math.sin(((i - 1) / Math.max(1, nodes.length - 1)) * Math.PI * 2),
         ];
-  const cycles = new Set(project?.cycles?.flat() ?? project?.findings.map((f) => f.file));
+  const cycleComponents = project?.cycles ?? [];
+  const cycleNodes = new Set(cycleComponents.flat());
+  const cycleEdges =
+    project?.cycleEdges ??
+    project?.edges.filter(([source, target]) =>
+      cycleComponents.some((component) => component.includes(source) && component.includes(target)),
+    ) ??
+    [];
+  const cycleEdgeKeys = new Set(
+    cycleEdges.map(([source, target]) => JSON.stringify([source, target])),
+  );
+  const cyclePaths = project?.cyclePaths ?? [];
   const connections =
     project?.edges.filter(([a, b]) => nodes.includes(a) && nodes.includes(b)) ?? [];
   return (
@@ -1135,14 +1199,22 @@ function Graph({
           }
         >
           <div className="relative mx-4 mt-4 grid min-h-[355px] overflow-auto rounded-xl border border-line bg-[#fffbfc] bg-[radial-gradient(#e6c7d0_1px,transparent_1px)] [background-size:17px_17px]">
-            {!nodes.length ? (
+            {!nodes.length || project?.graphUnavailable ? (
               <Empty
-                icon="graph"
-                title={project ? "No matching files" : "No graph yet"}
+                icon={project?.graphUnavailable ? "warning" : "graph"}
+                title={
+                  project?.graphUnavailable
+                    ? "Graph data unavailable"
+                    : project
+                      ? "No matching files"
+                      : "No graph yet"
+                }
                 detail={
-                  project
-                    ? "Try a different file name."
-                    : "Scan a repository to see how its files are connected."
+                  project?.graphUnavailable
+                    ? "This analysis summary was restored, but its dependency graph could not be loaded."
+                    : project
+                      ? "Try a different file name."
+                      : "Scan a repository to see how its files are connected."
                 }
               >
                 {!project && (
@@ -1179,7 +1251,7 @@ function Graph({
                     {connections.map(([a, b]) => {
                       const [aX, aY] = placement(nodes.indexOf(a));
                       const [bX, bY] = placement(nodes.indexOf(b));
-                      const cycle = cycles.has(a) && cycles.has(b);
+                      const cycle = cycleEdgeKeys.has(JSON.stringify([a, b]));
                       return (
                         <line
                           key={`${a}:${b}`}
@@ -1206,7 +1278,7 @@ function Graph({
                         aria-pressed={node === focus}
                         onClick={() => setSelected(node)}
                         style={{ left: `${x}%`, top: `${y}%` }}
-                        className={`absolute z-10 min-h-11 max-w-24 -translate-x-1/2 -translate-y-1/2 truncate rounded-lg border px-2 font-medium shadow-sm sm:max-w-36 ${node === focus ? "border-berry bg-blush" : cycles.has(node) ? "border-[#b64855] bg-[#fce8ea]" : "border-[#d4a0b0] bg-white"}`}
+                        className={`absolute z-10 min-h-11 max-w-24 -translate-x-1/2 -translate-y-1/2 truncate rounded-lg border px-2 font-medium shadow-sm sm:max-w-36 ${node === focus ? "border-berry bg-blush" : cycleNodes.has(node) ? "border-[#b64855] bg-[#fce8ea]" : "border-[#d4a0b0] bg-white"}`}
                       >
                         {node.split("/").at(-1)}
                       </button>
@@ -1223,7 +1295,7 @@ function Graph({
             </span>
             <span className="flex items-center gap-2">
               <span className="w-5 border-t-2 border-dashed border-[#b64855]" />
-              Between files flagged in cycles
+              Edge participates in a cycle
             </span>
           </div>
         </Section>
@@ -1246,15 +1318,35 @@ function Graph({
               )}
             </div>
           </Section>
-          <Section title="Circular dependencies">
-            <div className="flex items-start gap-3 p-5">
-              <Tile icon="warning" />
-              <p className="text-muted">
-                {project
-                  ? `${project.cycles?.length ?? 0} circular dependency chains found in this analysis.`
-                  : "Run a scan to check for circular imports."}
+          <Section
+            title="Circular dependencies"
+            detail="One verified cycle path per strongly connected component; all cycle-forming edges are highlighted."
+          >
+            {!project ? (
+              <p className="p-5 text-muted">Run a scan to check for circular imports.</p>
+            ) : project.graphUnavailable ? (
+              <p className="p-5 text-muted">
+                Cycle details are unavailable because this analysis graph could not be loaded.
               </p>
-            </div>
+            ) : cycleComponents.length ? (
+              cyclePaths.length ? (
+                <ol className="space-y-3 p-5">
+                  {cyclePaths.map((cycle, index) => (
+                    <li key={`${index}:${cycle.join("\0")}`} className="flex gap-3">
+                      <Tile icon="warning" />
+                      <p className="break-all text-sm text-muted">{cycle.join(" → ")}</p>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="p-5 text-muted">
+                  {cycleComponents.length} cyclic component(s) were recorded, but this saved graph
+                  predates verified cycle paths. Re-analyse the repository to display them.
+                </p>
+              )
+            ) : (
+              <p className="p-5 text-muted">No circular imports were detected.</p>
+            )}
           </Section>
         </div>
       </div>
@@ -1281,7 +1373,9 @@ function Review({ project, upload }: { project?: Project; upload: () => void }) 
         title={project?.name ?? "Analysis Review"}
         detail={
           project?.analysisId
-            ? `Analysed ${dateText(project.date)} · ${project.findings.length} findings`
+            ? project.reviewsUnavailable
+              ? `Analysed ${dateText(project.date)} · findings unavailable`
+              : `Analysed ${dateText(project.date)} · ${project.findings.length} findings`
             : "Inspect findings and recommendations after scanning a project."
         }
         action={
@@ -1349,12 +1443,20 @@ function Review({ project, upload }: { project?: Project; upload: () => void }) 
           </div>
         ) : (
           <Empty
-            icon="shield"
-            title={!project?.analysisId ? "No analysis available" : "No matching findings"}
+            icon={project?.reviewsUnavailable ? "warning" : "shield"}
+            title={
+              project?.reviewsUnavailable
+                ? "Findings unavailable"
+                : !project?.analysisId
+                  ? "No analysis available"
+                  : "No matching findings"
+            }
             detail={
-              !project?.analysisId
-                ? "Scan a repository to see findings here."
-                : "No findings match these filters in this analysis."
+              project?.reviewsUnavailable
+                ? "The analysis summary loaded, but its findings could not be retrieved."
+                : !project?.analysisId
+                  ? "Scan a repository to see findings here."
+                  : "No findings match these filters in this analysis."
             }
           />
         )}
@@ -1700,11 +1802,9 @@ export default function App() {
   const main = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const drawerRef = useRef<HTMLDialogElement>(null);
-  const latest = projects.find((project) => project.analysisId) ?? projects[0];
+  const latest = selectDashboardProject(projects);
   const selected = analysisView ?? projects.find((p) => p.id === active) ?? latest;
-  const title =
-    pages.find((p) => p[0] === page)?.[1] ??
-    "Analysis Review";
+  const title = pages.find((p) => p[0] === page)?.[1] ?? "Analysis Review";
   const initials =
     profile.name
       .trim()
@@ -1766,16 +1866,28 @@ export default function App() {
 
         let failedProjects = 0;
         const restoredProjects = results.map((result, index) => {
-          if (result.status === "fulfilled") return result.value;
+          if (result.status === "fulfilled") {
+            if (result.value.restorationError) failedProjects += 1;
+            return result.value;
+          }
           failedProjects += 1;
           return mapProject(records[index]);
         });
         setProjects(restoredProjects);
         if (failedProjects) {
           const failure = results.find(
-            (result): result is PromiseRejectedResult => result.status === "rejected",
+            (result) =>
+              result.status === "rejected" ||
+              (result.status === "fulfilled" && result.value.restorationError),
           );
-          const reason = failure?.reason instanceof Error ? ` ${failure.reason.message}` : "";
+          const reason =
+            failure?.status === "rejected"
+              ? failure.reason instanceof Error
+                ? ` ${failure.reason.message}`
+                : ""
+              : failure?.status === "fulfilled"
+                ? ` ${failure.value.restorationError}`
+                : "";
           setToast(
             `${failedProjects} project${failedProjects === 1 ? "" : "s"} could not fully restore analysis details.${reason}`,
           );
@@ -1929,11 +2041,44 @@ export default function App() {
       setActive(completedProject.id);
       setToast("Repository analysed successfully.");
     } catch (error) {
-      setProjects((current) =>
-        current.map((item) =>
-          item.id === project._id ? { ...item, analysisStatus: "failed" } : item,
-        ),
-      );
+      const uploadMessage = error instanceof Error ? error.message : "Repository upload failed.";
+      try {
+        await deleteProjectRequest(token, project._id);
+        setProjects((current) => current.filter((item) => item.id !== project._id));
+        if (active === project._id) setActive("");
+      } catch (cleanupError) {
+        if (cleanupError instanceof ApiError && cleanupError.status === 404) {
+          setProjects((current) => current.filter((item) => item.id !== project._id));
+        } else {
+          let cleanupMessage =
+            cleanupError instanceof Error
+              ? cleanupError.message
+              : "Automatic project cleanup could not be confirmed.";
+          try {
+            const { projects: records } = await listProjects(token);
+            const retainedProject = records.find((record) => record._id === project._id);
+            setProjects((current) =>
+              retainedProject
+                ? [
+                    mapProject(retainedProject),
+                    ...current.filter((item) => item.id !== project._id),
+                  ]
+                : current.filter((item) => item.id !== project._id),
+            );
+            if (!retainedProject && active === project._id) setActive("");
+            if (retainedProject) {
+              cleanupMessage = "The failed project was retained so you can retry or delete it.";
+            }
+          } catch (refreshError) {
+            const refreshMessage =
+              refreshError instanceof Error
+                ? refreshError.message
+                : "Could not refresh the project list.";
+            cleanupMessage = `${cleanupMessage}; ${refreshMessage}`;
+          }
+          throw new Error(`${uploadMessage} Automatic cleanup failed: ${cleanupMessage}`);
+        }
+      }
       throw error;
     }
   }
@@ -2279,7 +2424,10 @@ export default function App() {
             <div className="mt-6 mb-3.5 flex flex-wrap items-end justify-between gap-1">
               <div>
                 <h2 className="text-xl font-bold tracking-[-.035em]">Workspace overview</h2>
-                <p className="mt-1 text-muted">Key metrics from your latest repository analysis.</p>
+                <p className="mt-1 text-muted">
+                  Static-analysis estimates from the most recent completed analysis. They are not
+                  runtime results, test coverage, or security certification.
+                </p>
               </div>
               <span className="flex items-center gap-2 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-muted">
                 <span className="size-1.5 rounded-full bg-primary" />
@@ -2330,6 +2478,37 @@ export default function App() {
                   <p className="mt-2 text-muted">{note}</p>
                 </article>
               ))}
+            </div>
+            <div className="mt-4">
+              <Section
+                title="Score factors"
+                detail="Health is the weighted mean of these dimensions. Code quality is the unweighted mean of complexity, maintainability, and code hygiene. Values are static-analysis estimates."
+              >
+                {latest?.scoreBreakdown ? (
+                  <div className="grid gap-3 p-5 md:grid-cols-2 xl:grid-cols-3">
+                    {Object.entries(latest.scoreBreakdown).map(([dimension, details]) => (
+                      <article key={dimension} className="rounded-xl border border-line p-4">
+                        <div className="flex items-center justify-between gap-3">
+                          <h3 className="font-semibold">{dimension.replace(/([A-Z])/g, " $1")}</h3>
+                          <span className="text-sm font-bold">{count(details.score)} / 100</span>
+                        </div>
+                        <p className="mt-1 text-xs text-muted">Health weight: {details.weight}%</p>
+                        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
+                          {details.drivers?.length ? (
+                            details.drivers.map((driver) => <li key={driver}>{driver}</li>)
+                          ) : (
+                            <li>No heuristic deductions recorded.</li>
+                          )}
+                        </ul>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="p-5 text-muted">
+                    Score factors will appear after a completed repository analysis.
+                  </p>
+                )}
+              </Section>
             </div>
             <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]">
               <Trend period={period} setPeriod={setPeriod} projects={projects} />
