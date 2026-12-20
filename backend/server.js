@@ -7,6 +7,8 @@ const helmet = require("helmet");
 const connectDB = require("./config/db");
 const authRoutes = require("./routes/authRoutes");
 const projectRoutes = require("./routes/projectRoutes");
+const analysisRoutes = require("./routes/analysisRoutes");
+const errorHandler = require("./middleware/errorHandler");
 
 const app = express();
 
@@ -15,6 +17,7 @@ app.use(cors());
 app.use(express.json());
 app.use("/api/auth", authRoutes);
 app.use("/api/projects", projectRoutes);
+app.use("/api/analysis", analysisRoutes);
 
 app.get("/", (req, res) => {
   res.json({
@@ -22,6 +25,8 @@ app.get("/", (req, res) => {
     status: "Running",
   });
 });
+
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
 
@@ -33,4 +38,7 @@ const startServer = async () => {
   });
 };
 
-startServer();
+startServer().catch((error) => {
+  console.error("API startup failed:", error.message);
+  process.exitCode = 1;
+});

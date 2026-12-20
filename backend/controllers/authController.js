@@ -1,21 +1,36 @@
 
-const User = require("../models/User");
+const User = require("../models/user");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 
 const register = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body || {};
 
-    if (!name || !email || !password) {
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      name.trim().length > 100 ||
+      typeof email !== "string" ||
+      !email.trim() ||
+      email.trim().length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
+      typeof password !== "string"
+    ) {
       return res.status(400).json({
-        message: "Name, email and password are required",
+        message: "Provide a valid name, email and password",
       });
     }
 
     if (password.length < 8) {
       return res.status(400).json({
         message: "Password must be at least 8 characters",
+      });
+    }
+
+    if (Buffer.byteLength(password, "utf8") > 72) {
+      return res.status(400).json({
+        message: "Password must not exceed 72 UTF-8 bytes",
       });
     }
 
@@ -28,12 +43,10 @@ const register = async (req, res) => {
       });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 12);
-
     const user = await User.create({
-      name,
+      name: name.trim(),
       email: normalizedEmail,
-      password: hashedPassword,
+      password,
     });
 
     return res.status(201).json({
@@ -45,6 +58,16 @@ const register = async (req, res) => {
       },
     });
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message: "An account with this email already exists",
+      });
+    }
+
+    if (error.name === "ValidationError") {
+      return res.status(400).json({ message: "Invalid registration data" });
+    }
+
     console.error("Registration error:", error.message);
     return res.status(500).json({
       message: "Registration failed",
@@ -54,9 +77,14 @@ const register = async (req, res) => {
 
 const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    if (!email || !password) {
+    if (
+      typeof email !== "string" ||
+      !email.trim() ||
+      typeof password !== "string" ||
+      !password
+    ) {
       return res.status(400).json({
         message: "Email and password are required",
       });
@@ -64,7 +92,7 @@ const login = async (req, res) => {
 
     const user = await User.findOne({
       email: email.toLowerCase().trim(),
-    });
+    }).select("+password");
 
     if (!user) {
       return res.status(401).json({
